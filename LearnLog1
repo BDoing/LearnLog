@@ -1,0 +1,551 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from "recharts";
+
+const MEDIA_TYPES = [
+  { id: "pdf", label: "PDF", icon: "📄", color: "#e8c547" },
+  { id: "video", label: "Video", icon: "🎬", color: "#e8674a" },
+  { id: "textbook", label: "Textbook", icon: "📚", color: "#4a9eff" },
+  { id: "article", label: "Article", icon: "📰", color: "#7ec87e" },
+  { id: "podcast", label: "Podcast", icon: "🎧", color: "#c47ee8" },
+  { id: "interactive", label: "Interactive", icon: "💻", color: "#e8a347" },
+];
+
+const SUBJECTS = ["Mathematics", "Science", "History", "Literature", "Computer Science", "Languages", "Arts", "Other"];
+
+const STORAGE_KEY = "learnlog_sessions_v1";
+
+function formatDuration(seconds) {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function formatDate(iso) {
+  const d = new Date(iso);
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
+const StarRating = ({ value, onChange, label }) => (
+  <div style={{ marginBottom: 12 }}>
+    <div style={{ fontSize: 11, color: "#a0a0b0", letterSpacing: 2, textTransform: "uppercase", marginBottom: 6 }}>{label}</div>
+    <div style={{ display: "flex", gap: 4 }}>
+      {[1, 2, 3, 4, 5].map(n => (
+        <button key={n} onClick={() => onChange(n)} style={{
+          background: "none", border: "none", cursor: "pointer",
+          fontSize: 22, color: n <= value ? "#e8c547" : "#2a2a3e",
+          transition: "transform 0.15s", padding: 0,
+          transform: n <= value ? "scale(1.15)" : "scale(1)"
+        }}>★</button>
+      ))}
+    </div>
+  </div>
+);
+
+export default function LearnLog() {
+  const [sessions, setSessions] = useState(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEY);
+      return stored ? JSON.parse(stored) : [];
+    } catch { return []; }
+  });
+
+  const [view, setView] = useState("dashboard");
+  const [timerActive, setTimerActive] = useState(false);
+  const [timerSeconds, setTimerSeconds] = useState(0);
+  const [timerStarted, setTimerStarted] = useState(false);
+  const timerRef = useRef(null);
+
+  const [form, setForm] = useState({
+    title: "", mediaType: "", subject: "", manualMinutes: "",
+    useTimer: false, rating: 0, difficulty: 0, wouldRevisit: null,
+    notes: "", feedback: ""
+  });
+  const [formStep, setFormStep] = useState(1);
+  const [saveAnim, setSaveAnim] = useState(false);
+  const [expandedSession, setExpandedSession] = useState(null);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions)); } catch {}
+  }, [sessions]);
+
+  useEffect(() => {
+    if (timerActive) {
+      timerRef.current = setInterval(() => setTimerSeconds(s => s + 1), 1000);
+    } else {
+      clearInterval(timerRef.current);
+    }
+    return () => clearInterval(timerRef.current);
+  }, [timerActive]);
+
+  const startTimer = () => { setTimerStarted(true); setTimerActive(true); setForm(f => ({ ...f, useTimer: true })); };
+  const pauseTimer = () => setTimerActive(false);
+  const resumeTimer = () => setTimerActive(true);
+  const resetTimer = () => { setTimerActive(false); setTimerStarted(false); setTimerSeconds(0); };
+
+  const saveSession = () => {
+    const duration = form.useTimer ? timerSeconds : (parseInt(form.manualMinutes) || 0) * 60;
+    if (!form.title || !form.mediaType || duration === 0) return;
+    const session = {
+      id: Date.now().toString(),
+      title: form.title, mediaType: form.mediaType, subject: form.subject,
+      duration, rating: form.rating, difficulty: form.difficulty,
+      wouldRevisit: form.wouldRevisit, notes: form.notes, feedback: form.feedback,
+      date: new Date().toISOString()
+    };
+    setSessions(prev => [session, ...prev]);
+    setSaveAnim(true);
+    setTimeout(() => setSaveAnim(false), 800);
+    setForm({ title: "", mediaType: "", subject: "", manualMinutes: "", useTimer: false, rating: 0, difficulty: 0, wouldRevisit: null, notes: "", feedback: "" });
+    setFormStep(1);
+    resetTimer();
+    setView("history");
+  };
+
+  const deleteSession = (id) => setSessions(prev => prev.filter(s => s.id !== id));
+
+  // Analytics
+  const totalTime = sessions.reduce((a, s) => a + s.duration, 0);
+  const byType = MEDIA_TYPES.map(mt => ({
+    name: mt.label, value: sessions.filter(s => s.mediaType === mt.id).reduce((a, s) => a + s.duration, 0) / 60,
+    color: mt.color, count: sessions.filter(s => s.mediaType === mt.id).length
+  })).filter(d => d.value > 0);
+
+  const last7Days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(); d.setDate(d.getDate() - (6 - i));
+    const key = d.toDateString();
+    const mins = sessions.filter(s => new Date(s.date).toDateString() === key).reduce((a, s) => a + s.duration, 0) / 60;
+    return { day: d.toLocaleDateString("en-GB", { weekday: "short" }), mins: Math.round(mins) };
+  });
+
+  const avgRating = sessions.length ? (sessions.reduce((a, s) => a + s.rating, 0) / sessions.length).toFixed(1) : "—";
+
+  const mediaIcon = (id) => MEDIA_TYPES.find(m => m.id === id)?.icon || "📁";
+  const mediaColor = (id) => MEDIA_TYPES.find(m => m.id === id)?.color || "#666";
+
+  const navItems = [
+    { id: "dashboard", label: "Dashboard", icon: "◈" },
+    { id: "log", label: "Log Session", icon: "+" },
+    { id: "history", label: "History", icon: "≡" },
+  ];
+
+  return (
+    <div style={{
+      minHeight: "100vh", background: "#0d0d1a",
+      fontFamily: "'Georgia', 'Times New Roman', serif",
+      color: "#e8e8f0"
+    }}>
+      {/* Header */}
+      <div style={{
+        borderBottom: "1px solid #1e1e30", padding: "18px 32px",
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        background: "rgba(13,13,26,0.95)", position: "sticky", top: 0, zIndex: 100
+      }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+          <span style={{ fontSize: 22, fontWeight: 700, letterSpacing: -1, color: "#e8c547" }}>LearnLog</span>
+          <span style={{ fontSize: 12, color: "#555", letterSpacing: 3, textTransform: "uppercase" }}>study tracker</span>
+        </div>
+        <nav style={{ display: "flex", gap: 4 }}>
+          {navItems.map(n => (
+            <button key={n.id} onClick={() => setView(n.id)} style={{
+              background: view === n.id ? "#1a1a2e" : "none",
+              border: view === n.id ? "1px solid #2a2a45" : "1px solid transparent",
+              color: view === n.id ? "#e8c547" : "#7070a0",
+              borderRadius: 8, padding: "7px 18px", cursor: "pointer",
+              fontSize: 13, letterSpacing: 0.5, transition: "all 0.2s",
+              display: "flex", alignItems: "center", gap: 6
+            }}>
+              <span style={{ fontSize: 16 }}>{n.icon}</span> {n.label}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      <div style={{ maxWidth: 900, margin: "0 auto", padding: "32px 24px" }}>
+
+        {/* DASHBOARD */}
+        {view === "dashboard" && (
+          <div>
+            <div style={{ marginBottom: 28 }}>
+              <div style={{ fontSize: 13, color: "#555", letterSpacing: 3, textTransform: "uppercase", marginBottom: 4 }}>Overview</div>
+              <div style={{ fontSize: 28, fontWeight: 700, color: "#e8e8f0" }}>Your Learning Journey</div>
+            </div>
+
+            {/* Stat cards */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 28 }}>
+              {[
+                { label: "Total Time", value: formatDuration(totalTime), sub: "all sessions" },
+                { label: "Sessions", value: sessions.length, sub: "logged" },
+                { label: "Avg Rating", value: avgRating, sub: "out of 5" },
+                { label: "Media Types", value: byType.length, sub: "used" },
+              ].map(s => (
+                <div key={s.label} style={{
+                  background: "#11112a", border: "1px solid #1e1e35",
+                  borderRadius: 12, padding: "20px 18px"
+                }}>
+                  <div style={{ fontSize: 11, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 8 }}>{s.label}</div>
+                  <div style={{ fontSize: 28, fontWeight: 700, color: "#e8c547", lineHeight: 1 }}>{s.value}</div>
+                  <div style={{ fontSize: 11, color: "#4a4a6a", marginTop: 4 }}>{s.sub}</div>
+                </div>
+              ))}
+            </div>
+
+            {sessions.length === 0 ? (
+              <div style={{
+                background: "#11112a", border: "1px dashed #2a2a45",
+                borderRadius: 16, padding: 60, textAlign: "center"
+              }}>
+                <div style={{ fontSize: 40, marginBottom: 12 }}>📖</div>
+                <div style={{ color: "#6060a0", fontSize: 15 }}>No sessions logged yet.</div>
+                <button onClick={() => setView("log")} style={{
+                  marginTop: 16, background: "#e8c547", color: "#0d0d1a",
+                  border: "none", borderRadius: 8, padding: "10px 24px",
+                  fontSize: 13, fontWeight: 700, cursor: "pointer", letterSpacing: 1
+                }}>Log your first session →</button>
+              </div>
+            ) : (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+                {/* Weekly chart */}
+                <div style={{ background: "#11112a", border: "1px solid #1e1e35", borderRadius: 12, padding: 24 }}>
+                  <div style={{ fontSize: 11, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 16 }}>Daily Activity (mins)</div>
+                  <ResponsiveContainer width="100%" height={180}>
+                    <BarChart data={last7Days} barSize={18}>
+                      <XAxis dataKey="day" tick={{ fill: "#4a4a7a", fontSize: 11 }} axisLine={false} tickLine={false} />
+                      <YAxis hide />
+                      <Tooltip
+                        contentStyle={{ background: "#1a1a30", border: "1px solid #2a2a45", borderRadius: 8, fontSize: 12 }}
+                        labelStyle={{ color: "#e8e8f0" }}
+                        formatter={v => [`${v} mins`, ""]}
+                      />
+                      <Bar dataKey="mins" fill="#e8c547" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {/* Pie chart */}
+                <div style={{ background: "#11112a", border: "1px solid #1e1e35", borderRadius: 12, padding: 24 }}>
+                  <div style={{ fontSize: 11, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 16 }}>Time by Media Type</div>
+                  <ResponsiveContainer width="100%" height={180}>
+                    <PieChart>
+                      <Pie data={byType} dataKey="value" cx="50%" cy="50%" outerRadius={65} innerRadius={35}>
+                        {byType.map((entry, i) => <Cell key={i} fill={entry.color} />)}
+                      </Pie>
+                      <Legend formatter={(v) => <span style={{ color: "#9090c0", fontSize: 11 }}>{v}</span>} />
+                      <Tooltip contentStyle={{ background: "#1a1a30", border: "1px solid #2a2a45", borderRadius: 8, fontSize: 12 }}
+                        formatter={v => [`${Math.round(v)} mins`, ""]} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {/* Recent sessions */}
+                <div style={{ background: "#11112a", border: "1px solid #1e1e35", borderRadius: 12, padding: 24, gridColumn: "1/-1" }}>
+                  <div style={{ fontSize: 11, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 16 }}>Recent Sessions</div>
+                  {sessions.slice(0, 4).map(s => (
+                    <div key={s.id} style={{
+                      display: "flex", alignItems: "center", gap: 14,
+                      padding: "12px 0", borderBottom: "1px solid #1a1a2e"
+                    }}>
+                      <span style={{ fontSize: 22 }}>{mediaIcon(s.mediaType)}</span>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: 14, color: "#d0d0e8", fontWeight: 600 }}>{s.title}</div>
+                        <div style={{ fontSize: 11, color: "#4a4a7a", marginTop: 2 }}>{s.subject} · {formatDate(s.date)}</div>
+                      </div>
+                      <div style={{ textAlign: "right" }}>
+                        <div style={{ fontSize: 14, color: "#e8c547" }}>{formatDuration(s.duration)}</div>
+                        <div style={{ fontSize: 11, color: "#4a4a7a" }}>{"★".repeat(s.rating)}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* LOG SESSION */}
+        {view === "log" && (
+          <div style={{ maxWidth: 580, margin: "0 auto" }}>
+            <div style={{ marginBottom: 28 }}>
+              <div style={{ fontSize: 13, color: "#555", letterSpacing: 3, textTransform: "uppercase", marginBottom: 4 }}>New Entry</div>
+              <div style={{ fontSize: 28, fontWeight: 700 }}>Log a Study Session</div>
+            </div>
+
+            {/* Step indicators */}
+            <div style={{ display: "flex", gap: 8, marginBottom: 28 }}>
+              {["Resource", "Timer", "Feedback", "Notes"].map((s, i) => (
+                <div key={s} style={{ flex: 1, textAlign: "center" }}>
+                  <div style={{
+                    height: 3, borderRadius: 2, marginBottom: 6,
+                    background: formStep > i ? "#e8c547" : formStep === i + 1 ? "#e8c547" : "#1e1e35"
+                  }} />
+                  <div style={{ fontSize: 10, color: formStep === i + 1 ? "#e8c547" : "#3a3a5a", letterSpacing: 1, textTransform: "uppercase" }}>{s}</div>
+                </div>
+              ))}
+            </div>
+
+            <div style={{ background: "#11112a", border: "1px solid #1e1e35", borderRadius: 16, padding: 28 }}>
+
+              {formStep === 1 && (
+                <div>
+                  <div style={{ marginBottom: 20 }}>
+                    <label style={{ fontSize: 11, color: "#7070a0", letterSpacing: 2, textTransform: "uppercase", display: "block", marginBottom: 8 }}>Resource Title</label>
+                    <input value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
+                      placeholder="e.g. Chapter 3: Quantum Mechanics"
+                      style={{
+                        width: "100%", background: "#0d0d1a", border: "1px solid #2a2a45",
+                        borderRadius: 8, padding: "12px 14px", color: "#e8e8f0",
+                        fontSize: 14, outline: "none", boxSizing: "border-box"
+                      }} />
+                  </div>
+
+                  <div style={{ marginBottom: 20 }}>
+                    <label style={{ fontSize: 11, color: "#7070a0", letterSpacing: 2, textTransform: "uppercase", display: "block", marginBottom: 8 }}>Media Type</label>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
+                      {MEDIA_TYPES.map(mt => (
+                        <button key={mt.id} onClick={() => setForm(f => ({ ...f, mediaType: mt.id }))} style={{
+                          background: form.mediaType === mt.id ? "#1a1a35" : "#0d0d1a",
+                          border: `1px solid ${form.mediaType === mt.id ? mt.color : "#2a2a45"}`,
+                          borderRadius: 8, padding: "12px 8px", cursor: "pointer",
+                          color: form.mediaType === mt.id ? mt.color : "#6060a0",
+                          fontSize: 12, transition: "all 0.15s", textAlign: "center"
+                        }}>
+                          <div style={{ fontSize: 20, marginBottom: 4 }}>{mt.icon}</div>
+                          {mt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div style={{ marginBottom: 20 }}>
+                    <label style={{ fontSize: 11, color: "#7070a0", letterSpacing: 2, textTransform: "uppercase", display: "block", marginBottom: 8 }}>Subject</label>
+                    <select value={form.subject} onChange={e => setForm(f => ({ ...f, subject: e.target.value }))} style={{
+                      width: "100%", background: "#0d0d1a", border: "1px solid #2a2a45",
+                      borderRadius: 8, padding: "12px 14px", color: form.subject ? "#e8e8f0" : "#4a4a6a",
+                      fontSize: 14, outline: "none", boxSizing: "border-box"
+                    }}>
+                      <option value="">Select subject...</option>
+                      {SUBJECTS.map(s => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  </div>
+
+                  <button onClick={() => form.title && form.mediaType && setFormStep(2)} style={{
+                    width: "100%", background: form.title && form.mediaType ? "#e8c547" : "#1e1e35",
+                    color: form.title && form.mediaType ? "#0d0d1a" : "#3a3a5a",
+                    border: "none", borderRadius: 8, padding: "13px",
+                    fontSize: 13, fontWeight: 700, cursor: "pointer", letterSpacing: 1
+                  }}>Next: Track Time →</button>
+                </div>
+              )}
+
+              {formStep === 2 && (
+                <div>
+                  <div style={{ marginBottom: 24, textAlign: "center" }}>
+                    <div style={{ fontSize: 11, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 16 }}>Session Timer</div>
+                    <div style={{
+                      fontSize: 52, fontWeight: 700, color: timerActive ? "#e8c547" : "#e8e8f0",
+                      letterSpacing: -2, fontVariantNumeric: "tabular-nums",
+                      transition: "color 0.3s"
+                    }}>
+                      {String(Math.floor(timerSeconds / 3600)).padStart(2, "0")}:{String(Math.floor((timerSeconds % 3600) / 60)).padStart(2, "0")}:{String(timerSeconds % 60).padStart(2, "0")}
+                    </div>
+                    <div style={{ display: "flex", gap: 10, justifyContent: "center", marginTop: 16 }}>
+                      {!timerStarted ? (
+                        <button onClick={startTimer} style={{ background: "#e8c547", color: "#0d0d1a", border: "none", borderRadius: 8, padding: "10px 28px", cursor: "pointer", fontWeight: 700, fontSize: 13 }}>▶ Start</button>
+                      ) : (
+                        <>
+                          <button onClick={timerActive ? pauseTimer : resumeTimer} style={{ background: "#1e1e35", color: "#e8e8f0", border: "1px solid #2a2a45", borderRadius: 8, padding: "10px 22px", cursor: "pointer", fontSize: 13 }}>
+                            {timerActive ? "⏸ Pause" : "▶ Resume"}
+                          </button>
+                          <button onClick={resetTimer} style={{ background: "#1e1e35", color: "#6060a0", border: "1px solid #2a2a45", borderRadius: 8, padding: "10px 16px", cursor: "pointer", fontSize: 13 }}>✕ Reset</button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ borderTop: "1px solid #1e1e35", paddingTop: 20, marginBottom: 20 }}>
+                    <div style={{ fontSize: 11, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 12, textAlign: "center" }}>— or enter manually —</div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <input type="number" value={form.manualMinutes} onChange={e => { setForm(f => ({ ...f, manualMinutes: e.target.value, useTimer: false })); resetTimer(); }}
+                        placeholder="0"
+                        style={{
+                          flex: 1, background: "#0d0d1a", border: "1px solid #2a2a45",
+                          borderRadius: 8, padding: "12px 14px", color: "#e8e8f0",
+                          fontSize: 18, outline: "none", textAlign: "center"
+                        }} />
+                      <span style={{ color: "#6060a0", fontSize: 13 }}>minutes</span>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 10 }}>
+                    <button onClick={() => setFormStep(1)} style={{ flex: 1, background: "none", color: "#6060a0", border: "1px solid #2a2a45", borderRadius: 8, padding: "12px", cursor: "pointer", fontSize: 13 }}>← Back</button>
+                    <button onClick={() => (timerSeconds > 0 || form.manualMinutes) && setFormStep(3)} style={{
+                      flex: 2, background: (timerSeconds > 0 || form.manualMinutes) ? "#e8c547" : "#1e1e35",
+                      color: (timerSeconds > 0 || form.manualMinutes) ? "#0d0d1a" : "#3a3a5a",
+                      border: "none", borderRadius: 8, padding: "12px", cursor: "pointer", fontWeight: 700, fontSize: 13
+                    }}>Next: Feedback →</button>
+                  </div>
+                </div>
+              )}
+
+              {formStep === 3 && (
+                <div>
+                  <StarRating value={form.rating} onChange={v => setForm(f => ({ ...f, rating: v }))} label="How useful was this resource?" />
+                  <StarRating value={form.difficulty} onChange={v => setForm(f => ({ ...f, difficulty: v }))} label="How difficult was it?" />
+
+                  <div style={{ marginBottom: 20 }}>
+                    <div style={{ fontSize: 11, color: "#7070a0", letterSpacing: 2, textTransform: "uppercase", marginBottom: 10 }}>Would you revisit this?</div>
+                    <div style={{ display: "flex", gap: 10 }}>
+                      {[["yes", "👍 Yes"], ["no", "👎 No"], ["maybe", "🤔 Maybe"]].map(([v, l]) => (
+                        <button key={v} onClick={() => setForm(f => ({ ...f, wouldRevisit: v }))} style={{
+                          flex: 1, background: form.wouldRevisit === v ? "#1a1a35" : "#0d0d1a",
+                          border: `1px solid ${form.wouldRevisit === v ? "#e8c547" : "#2a2a45"}`,
+                          color: form.wouldRevisit === v ? "#e8c547" : "#6060a0",
+                          borderRadius: 8, padding: "10px", cursor: "pointer", fontSize: 12
+                        }}>{l}</button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div style={{ marginBottom: 20 }}>
+                    <label style={{ fontSize: 11, color: "#7070a0", letterSpacing: 2, textTransform: "uppercase", display: "block", marginBottom: 8 }}>Quick Feedback</label>
+                    <textarea value={form.feedback} onChange={e => setForm(f => ({ ...f, feedback: e.target.value }))}
+                      placeholder="What did you think of this resource?"
+                      rows={3} style={{
+                        width: "100%", background: "#0d0d1a", border: "1px solid #2a2a45",
+                        borderRadius: 8, padding: "12px 14px", color: "#e8e8f0",
+                        fontSize: 13, outline: "none", resize: "vertical", boxSizing: "border-box",
+                        fontFamily: "inherit"
+                      }} />
+                  </div>
+
+                  <div style={{ display: "flex", gap: 10 }}>
+                    <button onClick={() => setFormStep(2)} style={{ flex: 1, background: "none", color: "#6060a0", border: "1px solid #2a2a45", borderRadius: 8, padding: "12px", cursor: "pointer", fontSize: 13 }}>← Back</button>
+                    <button onClick={() => setFormStep(4)} style={{ flex: 2, background: "#e8c547", color: "#0d0d1a", border: "none", borderRadius: 8, padding: "12px", cursor: "pointer", fontWeight: 700, fontSize: 13 }}>Next: Notes →</button>
+                  </div>
+                </div>
+              )}
+
+              {formStep === 4 && (
+                <div>
+                  <div style={{ marginBottom: 20 }}>
+                    <label style={{ fontSize: 11, color: "#7070a0", letterSpacing: 2, textTransform: "uppercase", display: "block", marginBottom: 8 }}>Study Notes</label>
+                    <textarea value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))}
+                      placeholder="What did you learn? Key takeaways, questions, ideas..."
+                      rows={8} style={{
+                        width: "100%", background: "#0d0d1a", border: "1px solid #2a2a45",
+                        borderRadius: 8, padding: "14px", color: "#e8e8f0",
+                        fontSize: 13, outline: "none", resize: "vertical", boxSizing: "border-box",
+                        fontFamily: "inherit", lineHeight: 1.6
+                      }} />
+                  </div>
+
+                  {/* Summary */}
+                  <div style={{ background: "#0d0d1a", border: "1px solid #1e1e35", borderRadius: 10, padding: 16, marginBottom: 20 }}>
+                    <div style={{ fontSize: 11, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 10 }}>Session Summary</div>
+                    <div style={{ fontSize: 13, color: "#8080b0", lineHeight: 1.8 }}>
+                      <span style={{ color: "#e8c547" }}>{mediaIcon(form.mediaType)} {form.title}</span><br />
+                      Duration: <span style={{ color: "#e8e8f0" }}>{formatDuration(form.useTimer ? timerSeconds : (parseInt(form.manualMinutes) || 0) * 60)}</span><br />
+                      {form.subject && <>Subject: <span style={{ color: "#e8e8f0" }}>{form.subject}</span><br /></>}
+                      {form.rating > 0 && <>Rating: <span style={{ color: "#e8c547" }}>{"★".repeat(form.rating)}</span></>}
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 10 }}>
+                    <button onClick={() => setFormStep(3)} style={{ flex: 1, background: "none", color: "#6060a0", border: "1px solid #2a2a45", borderRadius: 8, padding: "12px", cursor: "pointer", fontSize: 13 }}>← Back</button>
+                    <button onClick={saveSession} style={{
+                      flex: 2, background: saveAnim ? "#7ec87e" : "#e8c547", color: "#0d0d1a",
+                      border: "none", borderRadius: 8, padding: "12px", cursor: "pointer",
+                      fontWeight: 700, fontSize: 13, transition: "background 0.3s"
+                    }}>{saveAnim ? "✓ Saved!" : "Save Session"}</button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* HISTORY */}
+        {view === "history" && (
+          <div>
+            <div style={{ marginBottom: 24, display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
+              <div>
+                <div style={{ fontSize: 13, color: "#555", letterSpacing: 3, textTransform: "uppercase", marginBottom: 4 }}>All Entries</div>
+                <div style={{ fontSize: 28, fontWeight: 700 }}>Session History</div>
+              </div>
+              <div style={{ fontSize: 13, color: "#4a4a7a" }}>{sessions.length} sessions · {formatDuration(totalTime)} total</div>
+            </div>
+
+            {sessions.length === 0 ? (
+              <div style={{ background: "#11112a", border: "1px dashed #2a2a45", borderRadius: 16, padding: 60, textAlign: "center" }}>
+                <div style={{ color: "#4a4a7a", fontSize: 15 }}>No sessions logged yet.</div>
+                <button onClick={() => setView("log")} style={{ marginTop: 16, background: "#e8c547", color: "#0d0d1a", border: "none", borderRadius: 8, padding: "10px 24px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>Log your first →</button>
+              </div>
+            ) : sessions.map(s => (
+              <div key={s.id} style={{
+                background: "#11112a", border: "1px solid #1e1e35", borderRadius: 12,
+                marginBottom: 10, overflow: "hidden", transition: "border-color 0.2s",
+                borderColor: expandedSession === s.id ? "#2a2a55" : "#1e1e35"
+              }}>
+                <div onClick={() => setExpandedSession(expandedSession === s.id ? null : s.id)}
+                  style={{ display: "flex", alignItems: "center", gap: 14, padding: "16px 20px", cursor: "pointer" }}>
+                  <span style={{ fontSize: 24 }}>{mediaIcon(s.mediaType)}</span>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 14, color: "#d0d0e8", fontWeight: 600 }}>{s.title}</div>
+                    <div style={{ fontSize: 11, color: "#4a4a7a", marginTop: 3, display: "flex", gap: 12 }}>
+                      <span>{formatDate(s.date)}</span>
+                      {s.subject && <span>{s.subject}</span>}
+                      <span style={{ color: mediaColor(s.mediaType) }}>{MEDIA_TYPES.find(m => m.id === s.mediaType)?.label}</span>
+                    </div>
+                  </div>
+                  <div style={{ textAlign: "right", marginRight: 8 }}>
+                    <div style={{ fontSize: 15, color: "#e8c547", fontWeight: 700 }}>{formatDuration(s.duration)}</div>
+                    {s.rating > 0 && <div style={{ fontSize: 11, color: "#6a6a30" }}>{"★".repeat(s.rating)}{"☆".repeat(5 - s.rating)}</div>}
+                  </div>
+                  <span style={{ color: "#3a3a6a", fontSize: 12 }}>{expandedSession === s.id ? "▲" : "▼"}</span>
+                </div>
+
+                {expandedSession === s.id && (
+                  <div style={{ padding: "0 20px 20px", borderTop: "1px solid #1a1a2e" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginTop: 16 }}>
+                      {s.difficulty > 0 && (
+                        <div>
+                          <div style={{ fontSize: 10, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 4 }}>Difficulty</div>
+                          <div style={{ color: "#e8674a" }}>{"★".repeat(s.difficulty)}{"☆".repeat(5 - s.difficulty)}</div>
+                        </div>
+                      )}
+                      {s.wouldRevisit && (
+                        <div>
+                          <div style={{ fontSize: 10, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 4 }}>Revisit?</div>
+                          <div style={{ color: "#e8e8f0", fontSize: 13 }}>{s.wouldRevisit === "yes" ? "👍 Yes" : s.wouldRevisit === "no" ? "👎 No" : "🤔 Maybe"}</div>
+                        </div>
+                      )}
+                    </div>
+                    {s.feedback && (
+                      <div style={{ marginTop: 14 }}>
+                        <div style={{ fontSize: 10, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 6 }}>Feedback</div>
+                        <div style={{ fontSize: 13, color: "#9090c0", lineHeight: 1.6 }}>{s.feedback}</div>
+                      </div>
+                    )}
+                    {s.notes && (
+                      <div style={{ marginTop: 14 }}>
+                        <div style={{ fontSize: 10, color: "#555", letterSpacing: 2, textTransform: "uppercase", marginBottom: 6 }}>Notes</div>
+                        <div style={{ fontSize: 13, color: "#b0b0d0", lineHeight: 1.7, whiteSpace: "pre-wrap" }}>{s.notes}</div>
+                      </div>
+                    )}
+                    <button onClick={() => deleteSession(s.id)} style={{
+                      marginTop: 16, background: "none", color: "#4a2a2a",
+                      border: "1px solid #3a1a1a", borderRadius: 6, padding: "6px 14px",
+                      cursor: "pointer", fontSize: 11, letterSpacing: 1
+                    }}>✕ Delete session</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
